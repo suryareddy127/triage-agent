@@ -3,14 +3,15 @@ import logging
 import os
 import re
 
-import anthropic
 from fastapi import HTTPException
+from groq import APIConnectionError, APIError, Groq, RateLimitError
 
 from models import TriageResult
 
 logger = logging.getLogger(__name__)
 
 MAX_DECK_CHARS = 48000
+GROQ_MODEL = "llama-3.3-70b-versatile"
 
 SYSTEM_PROMPT = """You are a VC analyst at Accred.AI reviewing founder pitch decks for initial triage.
 
@@ -44,12 +45,12 @@ Rules:
 
 
 def extract_deal_data(deck_text: str) -> TriageResult:
-    """Call Claude to extract structured triage data from deck text."""
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key or api_key == "sk-ant-your-key-here":
+    """Call Groq LLM to extract structured triage data from deck text."""
+    api_key = os.environ.get("GROQ_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
+    if not api_key or api_key in {"your-groq-key-here", "sk-ant-your-key-here"}:
         raise HTTPException(
             status_code=500,
-            detail="ANTHROPIC_API_KEY is not configured. Set it in your .env file.",
+            detail="GROQ_API_KEY is not configured. Set it in your .env file.",
         )
 
     text = deck_text
@@ -57,29 +58,29 @@ def extract_deal_data(deck_text: str) -> TriageResult:
         logger.warning("Deck text truncated from %d to %d characters", len(text), MAX_DECK_CHARS)
         text = text[:MAX_DECK_CHARS]
 
-    client = anthropic.Anthropic(api_key=api_key)
+    client = Groq(api_key=api_key)
 
     try:
-        message = client.messages.create(
-            model="claude-opus-4-6",
+        completion = client.chat.completions.create(
+            model=GROQ_MODEL,
             max_tokens=1024,
             temperature=0,
-            system=SYSTEM_PROMPT,
             messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
                 {
                     "role": "user",
                     "content": f"Extract triage data from this pitch deck text:\n\n{text}",
-                }
+                },
             ],
         )
-    except anthropic.RateLimitError as exc:
-        raise HTTPException(status_code=429, detail="Anthropic API rate limit exceeded") from exc
-    except anthropic.APIConnectionError as exc:
-        raise HTTPException(status_code=500, detail="Failed to connect to Anthropic API") from exc
-    except anthropic.APIError as exc:
-        raise HTTPException(status_code=500, detail=f"Anthropic API error: {exc}") from exc
+    except RateLimitError as exc:
+        raise HTTPException(status_code=429, detail="Groq API rate limit exceeded") from exc
+    except APIConnectionError as exc:
+        raise HTTPException(status_code=500, detail="Failed to connect to Groq API") from exc
+    except APIError as exc:
+        raise HTTPException(status_code=500, detail=f"Groq API error: {exc}") from exc
 
-    raw_output = message.content[0].text.strip()
+    raw_output = completion.choices[0].message.content.strip()
     cleaned = _strip_markdown_fences(raw_output)
 
     try:
